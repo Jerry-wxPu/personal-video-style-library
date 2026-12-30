@@ -45,13 +45,15 @@ python pipeline.py analyze sample.mp4 --engine off --title "三色练习" --dept
 | `--depth standard`（默认） | 增加人声、音乐候选、静音、未知声音区间，配合转写做语句对齐 |
 | `--depth deep` | 增加节拍与卡点、联系表、开头拼图、补帧、视觉语义写回和报告质量检查 |
 
-**深度分析分两次运行。** 首次看到“部分完成”是预期行为。打开 `av2/contact_sheet.jpg`、`av2/opening_sheet.jpg` 与有用的 `av2/av_frames/`，对照 `report.json` 中的时刻。按[视觉填写说明](tools/muse-video-v1/GUIDE.md)编辑当前档案的 `av2/visual_semantics.json`。实际看图后再执行下面的命令。
+**深度分析分两次运行。** 首次看到“部分完成”是预期行为。先看 `av2/frame_inventory.json` 的 `sources`，按需要打开 `av2/` 和 `evidence/` 中的拼图及补帧。对照 `report.json` 中的时刻，按[视觉填写说明](tools/muse-video-v1/GUIDE.md)编辑 `av2/visual_semantics.json`。实际看图后再执行下面的命令。
 
 ```sh
 python pipeline.py finish ID
 ```
 
 `finish` 复用本地证据，不重新下载原片或调用语音 API。它会刷新逐镜表、时间轴、风格卡、检查结果及持久档案的搜索索引。检查 `report_quality.json` 的未通过项。程序只能验证结构与一致性，无法代替实际看图或听音。
+
+**帧数按文件核对。** 例如开头 3 秒可分别生成 6 格的 `opening_sheet.jpg` 和 30 格的 `opening.jpg`。如果只看了第一张，最多可声明查看 6 帧。空白格不计入，重复画面不按唯一帧累加。文件无记录、漏列来源或查看数超限时，`finish` 返回“部分完成”，`frame_problems` 会说明原因。更正后可重跑 `finish`。
 
 | 位置 | 用途 |
 | --- | --- |
@@ -60,6 +62,7 @@ python pipeline.py finish ID
 | `library/ID/av2/av_analysis.md` | 逐镜拉片、音画对应、风格与制作建议 |
 | `library/ID/av2/style_card.md` | 用于复用的单片风格卡。旧入口生成的 `style-card.md` 仅供兼容 |
 | `library/ID/av2/timeline.html` | 离线时间轴，同时生成 JSON 与 CSV |
+| `library/ID/av2/frame_inventory.json` | 各图片来源、有效帧数、查看声明与核验结果。深度分析的生成记录保存在 `frame_sources.json` 和 `report.json` |
 | `library/ID/unified_v22.json` | 持久档案的实测、模型候选和看图解读。评分单独保存在数据库 |
 | `library/ID/keyframes/manifest.json` | 选存帧的时间、路径、来源和摘要，另有缩略封面 |
 

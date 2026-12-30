@@ -5,11 +5,26 @@
 ## 深度分析
 
 1. 运行 `python pipeline.py analyze 文件路径 --depth deep`。按用户需要增加语音、入库和留帧参数。检查返回的 `speech`、`failed_modules` 与档案路径。无音轨、没开转写、识别失败分别记录。
-2. 打开 `report.json` 取得 `cuts`、`shots`、`sample_seconds` 和 `visual.palette`。对照 `evidence/frame_*.jpg`、`evidence/opening.jpg`、`av2/contact_sheet.jpg`、`av2/opening_sheet.jpg` 和补帧。前 3 秒的两张拼图采样频率不同。联系表按行从左向右读，短片约每秒 2 帧，超过 30 秒时约 60 格。拼图末尾空格不计为画面。
+2. 打开 `report.json` 取得 `cuts`、`shots`、`sample_seconds` 和 `visual.palette`。查看 `av2/frame_inventory.json` 的 `sources`，按下表核对图片。联系表按行从左向右读，拼图末尾空格不计为画面。
 3. 检查 `av2/transcript_clean.txt`、`av2/av_alignment.json` 以及存在的 `av2/hallucination_flags.json`。ASR 标记的是识别分段，VAD 估计的是发声区间。仅根据看见的字记录字幕，另记视觉变化时间。切点误差以秒表示，负值代表切在节拍前，正值代表在节拍后。音乐与节拍均为候选。检查节拍置信度、与随机平移对照的差异和样本量。
 4. 编辑 `av2/visual_semantics.json`。清除模板中的示例项，按观察写入。无法确认的内容留空或写“证据不足”。不凭封面补剧情。最后再设 `filled` 为 `true`。没有亲自看图时保留 `false`。
 5. 运行 `python pipeline.py finish ID`。核对 `av_analysis.md`、`style_card.md`、`timeline.html` 和 `report_quality.json`。语义写回会刷新报告文件，手工解读应保存在语义 JSON 中。若检查失败，保留“部分完成”并指出缺失证据。
 6. 只在确认交付与留存策略后运行 `python pipeline.py clean ID`。删除过程图后，`finish` 不会从网络重新拉取图片。需要进一步看图时请保留过程图。
+
+## 帧数盘点
+
+| 图片位置 | 内容和上限 | 查看数写入 |
+| --- | --- | --- |
+| `av2/contact_sheet.jpg` | 短片每秒约 2 帧，长片最多 60 格 | `viewed_contact_frames` |
+| `evidence/contact_sheet_evidence.jpg` | 按 `sample_seconds` 时间顺序排列的采样图 | `viewed_contact_frames` |
+| `av2/opening_sheet.jpg` | 前 3 秒，每秒 2 帧，最多 6 格 | `viewed_opening_frames` |
+| `evidence/opening.jpg` | 前 3 秒，每秒 10 帧，最多 30 格 | `viewed_opening_frames` |
+| `av2/av_frames/*.jpg` | 按文件逐张列出，每张 1 帧 | `viewed_extra_frames` |
+| `evidence/frame_*.jpg` | 单张采样图，可单独声明 | 计入图片文件数，与补帧分开 |
+
+在 `viewed_image_files` 逐个列出实际查看的图片，可直接使用 `sources[].file`。兼容旧字段 `viewed_frames`。每类查看数填非负整数，不能确定时留空。同类两张拼图可能重叠，填单张中实际查看的最大帧数，不把两张相加。生成数合计所有对应来源的有效格数，不代表实际查看数或唯一画面数。
+
+`finish` 和 `report_quality.py` 依据生成记录及现有文件复核。清理后，`exists=false` 表示只剩档案记录，可复核历史声明，但不能据此声称已重新看图。查看声明不合格时，报告和风格卡标记“部分完成”，本次视觉标签不参与检索。先核实 `frame_problems`，更正声明后再运行 `finish`。请保留原始的 `report.json` 和 `av2/frame_sources.json`。
 
 ## 视觉语义约定
 
@@ -18,7 +33,6 @@
 ```json
 {
   "filled": true,
-  "viewed_frames": ["contact_sheet.jpg"],
   "viewed_image_files": ["contact_sheet.jpg"],
   "viewed_contact_frames": 12,
   "viewed_opening_frames": 0,
@@ -59,6 +73,7 @@
 | `speech.py`、`transcribe_local.py` | 双引擎转写与独立本地转写 |
 | `audio_classification.py`、`beat_analysis.py` | 声音占比与时间段、节拍与切镜偏差 |
 | `av_alignment.py`、`av2.py` | 台词校验、对齐、时刻补帧和串行编排 |
+| `frame_inventory.py` | 生成采样拼图，按文件盘点帧数，核对查看声明 |
 | `timeline.py`、`report_quality.py` | 生成和检查报告与风格卡 |
 | `library_v22.py` | 持久档案、搜索、评分、标签和相似度 |
 | `compare_v2.py` | 传入多个 `av2/style_profile_v2.json` 路径，对比可用的数值特征 |

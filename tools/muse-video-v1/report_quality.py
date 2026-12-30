@@ -4,6 +4,9 @@
 镜头内部事件/具体时间依据/制作建议针对性/模板占位符/模块数据矛盾/声音覆盖说明。
 """
 import json, os, re
+from pathlib import Path
+
+import frame_inventory
 
 PLACEHOLDERS = ["待看图", "待解读", "待结合画面", "未核实(待看图)", "待主会话",
                 "见 report.json/style-card（本报告未重复测量）", "TODO", "占位"]
@@ -11,25 +14,30 @@ PLACEHOLDERS = ["待看图", "待解读", "待结合画面", "未核实(待看�
 def check(out_dir, depth="deep"):
     def load(name):
         p = os.path.join(out_dir, name)
-        try: return json.load(open(p))
+        try:
+            with open(p,encoding="utf-8-sig") as stream:
+                return json.load(stream)
         except Exception: return None
-    report_p = os.path.join(out_dir, "av_analysis.md")
-    report = open(report_p).read() if os.path.exists(report_p) else ""
+    report_p = Path(out_dir) / "av_analysis.md"
+    report = report_p.read_text(encoding="utf-8") if report_p.is_file() else ""
     sem = load("visual_semantics.json")
     align = load("av_alignment.json") or {}
     audio = load("audio_classification.json") or {}
     supp = load("hallucination_flags.json") or {}
     tl = load("timeline.json") or {}
+    fi = load("frame_inventory.json") or {}
+    verification = frame_inventory.verify(out_dir, fi, sem or {}, tl.get("duration") or audio.get("duration") or 0)
     items = []
     def add(name, ok, detail=""):
         items.append({"item": name, "ok": bool(ok), "detail": detail})
-    sem_filled = bool(sem and sem.get("filled") and sem.get("viewed_frames"))
+    viewed = (sem or {}).get("viewed_image_files") or (sem or {}).get("viewed_frames") or []
+    sem_filled = bool(sem and sem.get("filled") and viewed and verification["ok"])
     # 没有校正台词时免查台词对应关系。
-    _clean_p = os.path.join(out_dir, "transcript_clean.txt")
-    _clean = [l for l in open(_clean_p).read().splitlines() if l.strip()] if os.path.exists(_clean_p) else []
-    no_speech = not align.get("lines") and not _clean
-    add("实际查看关键帧", sem_filled,
-        f"viewed_frames={len(sem.get('viewed_frames',[])) if sem else 0}")
+    clean_p = Path(out_dir) / "transcript_clean.txt"
+    clean_lines = [l for l in clean_p.read_text(encoding="utf-8").splitlines() if l.strip()] if clean_p.is_file() else []
+    no_speech = not align.get("lines") and not clean_lines
+    add("关键帧查看声明", sem_filled,
+        f"声明查看的图片数={len(viewed) if isinstance(viewed,list) else 0}")
     add("视觉语义分析完成", sem_filled and (bool(sem.get("line_relations")) or no_speech),
         "不适用(无已确认台词)" if no_speech else
         "line_relations 条数=%d" % (len(sem.get("line_relations", [])) if sem else 0))
@@ -57,8 +65,6 @@ def check(out_dir, depth="deep"):
     found_ph = [p for p in PLACEHOLDERS if p in body]
     add("无模板占位符", not found_ph, f"残留={found_ph}")
     # 模块矛盾: 对齐行数 vs 校正稿行数; 声音覆盖合计
-    clean_p = os.path.join(out_dir, "transcript_clean.txt")
-    clean_lines = [l for l in open(clean_p).read().splitlines() if l.strip()] if os.path.exists(clean_p) else []
     align_lines = align.get("lines", [])
     contra = []
     if clean_lines and len(clean_lines) != len(align_lines):
@@ -127,15 +133,12 @@ def check(out_dir, depth="deep"):
     add("四种时间标注与差异解释", four_ok,
         "不适用(无已确认台词)" if no_speech else
         (f"台词{len(lines)}句均含times字段" if four_ok else "缺times字段或报告无四种时间表"))
-    fi = load("frame_inventory.json") or {}
-    fi_ok = all(k in fi for k in ("image_files_viewed","contact_sheet_frames_generated",
+    fi_ok = all(k in fi for k in ("image_files_viewed","viewed_files","contact_sheet_frames_generated",
+                "contact_frames_viewed","opening_sheet_frames_generated","opening_frames_viewed",
                 "extra_frames_generated","extra_frames_viewed")) and "画面证据盘点" in report
-    for g,v in [("contact_sheet_frames_generated","contact_frames_viewed"),
-                ("opening_sheet_frames_generated","opening_frames_viewed"),
-                ("extra_frames_generated","extra_frames_viewed")]:
-        if isinstance(fi.get(g),(int,float)) and isinstance(fi.get(v),(int,float)) and fi[v]>fi[g]:
-            fi_ok=False  # V2.2:查看数>有效帧数 验收失败/部分完成
-    add("帧数盘点(文件/联系表/补帧分开)", fi_ok, f"frame_inventory={ {k:fi.get(k) for k in ('image_files_viewed','contact_sheet_frames_generated','contact_frames_viewed','extra_frames_generated','extra_frames_viewed')} }")
+    if not fi_ok: verification["problems"].append("盘点字段或报告段落缺失")
+    add("帧数盘点(文件/联系表/补帧分开)", fi_ok and verification["ok"],
+        "；".join(verification["problems"]) or f"共 {len(verification['sources'])} 个来源，逐文件核对通过")
     single_ok = ("不归纳创作者稳定规律" in report) and not re.search(
         r"创作者(的)?(稳定|一贯|总是|习惯).{0,6}(规律|手法|风格)", report.split("不归纳创作者稳定规律")[0])
     add("单片措辞(不归纳创作者规律)", single_ok, "报告含单片声明" if single_ok else "缺单片声明或有越界归纳措辞")

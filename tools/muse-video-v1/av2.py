@@ -5,7 +5,7 @@
       [--skip beat,audio,align] [--extract-frames]
 transcript.json 格式同 speech.py 输出的 transcript.json 或 {segments,words}。
 """
-import argparse, json, os, math, subprocess, sys, time
+import argparse, json, os, math, re, subprocess, sys, time
 try:
     import resource
 except ImportError:
@@ -24,21 +24,29 @@ def srt_time(t):
 def to_srt(segs):
     return "\n\n".join(f"{i+1}\n{srt_time(s['start'])} --> {srt_time(s['end'])}\n{s['text']}" for i,s in enumerate(segs))
 
+def _tile(video, out_path, rate, cols, rows, opening=False):
+    # Count frames entering tile. Padding and unused cells are not evidence.
+    limit = ["-t", "3"] if opening else []
+    result = subprocess.run([
+        "ffmpeg", "-nostdin", "-y", "-hide_banner", "-nostats", "-v", "info",
+        *limit, "-i", video, "-vf",
+        f"fps={rate},scale=288:-1,trim=end_frame={cols*rows},showinfo,"
+        f"tile={cols}x{rows}:margin=4:padding=4", "-frames:v", "1", out_path,
+    ], capture_output=True)
+    count = len(re.findall(rb"Parsed_showinfo_[^\]]+\]\s+n:\s*\d+", result.stderr))
+    if result.returncode or not count or not os.path.isfile(out_path) or not os.path.getsize(out_path):
+        raise ValueError("拼图生成失败或无法核实有效帧数")
+    return count
+
 def contact_sheet(video,out_path,fps=2,cols=5):
     """≤30s 每秒2帧全片联系表(ffmpeg tile);长片均匀取样，最多60格。"""
     dur=probe_duration(video)
     rate=fps if dur<=30 else 60/max(dur,1)
-    rows=max(1,math.ceil(dur*rate/cols))
-    r=subprocess.run(["ffmpeg","-y","-v","error","-i",video,"-vf",
-      f"fps={rate},scale=288:-1,tile={cols}x{rows}:margin=4:padding=4",
-      "-frames:v","1",out_path],capture_output=True,text=True,encoding="utf-8",errors="replace")
-    return out_path if r.returncode==0 and os.path.exists(out_path) else None
+    rows=max(1,math.ceil(min(60,dur*rate)/cols))
+    return _tile(video,out_path,rate,cols,rows)
 
 def opening_sheet(video,out_path):
-    r=subprocess.run(["ffmpeg","-y","-v","error","-t","3","-i",video,"-vf",
-      "fps=2,scale=288:-1,tile=3x2:margin=4:padding=4","-frames:v","1",out_path],
-      capture_output=True,text=True,encoding="utf-8",errors="replace")
-    return out_path if r.returncode==0 and os.path.exists(out_path) else None
+    return _tile(video,out_path,2,3,2,opening=True)
 
 SEMANTICS_TEMPLATE={"filled":False,"viewed_frames":[],"viewed_image_files":[],
  "viewed_contact_frames":None,"viewed_opening_frames":None,"viewed_extra_frames":None,
@@ -49,7 +57,7 @@ SEMANTICS_TEMPLATE={"filled":False,"viewed_frames":[],"viewed_image_files":[],
    "picture":"","fit":"","keyword_trigger":"","contrast":"","emotion":"","intent":"","transfer":""}],
  "hook_first_3s":{"first_frame":"","first_visual_change":"","technique":""},
  "pauses_note":"","style_tags":{},"content_tags":[],"style":{},"production_guidance":{},
- "note":"由主会话实际查看 contact_sheet.jpg/opening_sheet.jpg/av_frames 后填写,filled=true 并列 viewed_frames;未填时报告标记部分完成。"}
+ "note":"实际看图后在 viewed_image_files 逐个列出 frame_inventory.json 中的文件名，填写查看数并设 filled=true。未填写时报告标记部分完成。"}
 
 def run(video,out_dir,depth="standard",transcript=None,cuts=None,duration=None,title="",skip=(),extract_frames=False,report=None,refresh=False):
     os.makedirs(out_dir,exist_ok=True)
@@ -131,26 +139,21 @@ def run(video,out_dir,depth="standard",transcript=None,cuts=None,duration=None,t
     audio_class=audio_class or {"labels":["未分析或分析失败"],"speech_segments":[],"music_segments":[]}
     if rep.get("speech_engine"):
         audio_class["transcription_status"]=rep["speech_engine"]
+    import frame_inventory as fi_mod
     if depth=="deep" and not refresh:
-        timed("contact_sheet",lambda: contact_sheet(video,os.path.join(out_dir,"contact_sheet.jpg")))
-        timed("opening_sheet",lambda: opening_sheet(video,os.path.join(out_dir,"opening_sheet.jpg")))
+        contact=timed("contact_sheet",lambda: contact_sheet(video,os.path.join(out_dir,"contact_sheet.jpg")))
+        opening=timed("opening_sheet",lambda: opening_sheet(video,os.path.join(out_dir,"opening_sheet.jpg")))
+        # Keep the generation record independent of editable viewing declarations.
+        write_json(os.path.join(out_dir,"frame_sources.json"),{
+            "contact_sheet.jpg":contact, "opening_sheet.jpg":opening,
+            "av_frames":fi_mod.extra_files(out_dir)})
         if not semantics and not os.path.exists(sem_path):
             write_json(sem_path,SEMANTICS_TEMPLATE)
-    # 帧数盘点: 生成数(程序A) vs 实际查看数(语义声明C),图片文件数与帧数分开
-    rate=2 if dur<=30 else 60/max(dur,1)
-    frames_dir=os.path.join(out_dir,"av_frames")
-    extra_generated=len([f for f in os.listdir(frames_dir) if f.endswith(".jpg")]) if os.path.isdir(frames_dir) else 0
-    sem=semantics or {}
-    viewed_files=sem.get("viewed_image_files") or sem.get("viewed_frames") or []
-    frame_inventory={
-      "image_files_viewed":len(viewed_files),"viewed_files":viewed_files,
-      "contact_sheet_frames_generated":int(dur*rate+0.5) if os.path.isfile(os.path.join(out_dir,"contact_sheet.jpg")) else 0,
-      "contact_frames_viewed":sem.get("viewed_contact_frames","未记录"),
-      "opening_sheet_frames_generated":min(6,int(dur*2+0.5)) if os.path.isfile(os.path.join(out_dir,"opening_sheet.jpg")) else 0,
-      "opening_frames_viewed":sem.get("viewed_opening_frames","未记录"),
-      "extra_frames_generated":extra_generated,
-      "extra_frames_viewed":sem.get("viewed_extra_frames","未记录"),
-      "note":"图片文件数/联系表帧数/独立补帧数分开报;生成数(A程序)≠实际查看数(C语义声明),未声明标未记录不推算。"}
+    # 帧数盘点: 生成数统计全部可查看来源(证据拼图+av2拼图+联系表+补帧),
+    # 查看声明逐文件核验(文件存在或档案记录/帧数不超该文件),见 frame_inventory.py
+    frame_inventory=fi_mod.build(out_dir,dur,depth,semantics or {})
+    if not frame_inventory["verification"]["ok"]:
+        semantics=None
     write_json(os.path.join(out_dir,"frame_inventory.json"),frame_inventory)
     import timeline as tl_mod
     tl=tl_mod.build_timeline(dur,cuts,alignment,audio_class,beat,semantics=semantics)

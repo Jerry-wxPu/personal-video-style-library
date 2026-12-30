@@ -37,9 +37,9 @@ def load(p):
     try: return json.load(open(p))
     except Exception: return None
 
-def read_tags(d):
+def read_tags(d,verified=True):
     sem=load(os.path.join(d,"av2","visual_semantics.json")) or {}
-    if not sem.get("filled"):
+    if not sem.get("filled") or not verified:
         sem={}
     notes=load(os.path.join(d,"notes.json")) or {}
     material=[notes.get("deconstruct",{}),sem.get("video_type"),sem.get("narrative_structure"),
@@ -79,18 +79,23 @@ def unified(d,vid):
         beat_u={"bpm_candidate":beat.get("bpm") or beat.get("bpm_candidate"),"reliable":reliable,
          "confidence":conf,"octave_ambiguity":beat.get("octave_ambiguity"),
          "cut_sync_rate":(beat.get("cut_sync") or {}).get("sync_rate_le100ms") if rep.get("cuts") else "不适用(零切镜)"}
-    # 3 帧数口径:查看>生成 -> 未知
+    # Older archives may predate per-file verification. Keep them readable.
     fi=load(os.path.join(av,"frame_inventory.json")) or {}
+    verified=(fi.get("verification") or {}).get("ok")
+    if verified is not None and rep.get("depth")=="deep":
+        import frame_inventory
+        verified=frame_inventory.verify(av,fi,sem,rep.get("duration") or 0)["ok"]
+    if verified is False: sem={}
     def fix_viewed(gen,viewed):
-        return viewed if (isinstance(gen,(int,float)) and isinstance(viewed,(int,float)) and viewed<=gen) else "未知"
-    frames={"image_files_viewed":fi.get("image_files_viewed","未记录"),
+        return viewed if verified is not False and isinstance(gen,(int,float)) and type(viewed) is int and 0<=viewed<=gen else "未知"
+    frames={"verified":verified,"image_files_viewed":fi.get("image_files_viewed","未记录") if verified is not False else "未知",
      "contact_generated":fi.get("contact_sheet_frames_generated","未记录"),
      "contact_viewed":fix_viewed(fi.get("contact_sheet_frames_generated"),fi.get("contact_frames_viewed")),
      "opening_generated":fi.get("opening_sheet_frames_generated","未记录"),
      "opening_viewed":fix_viewed(fi.get("opening_sheet_frames_generated"),fi.get("opening_frames_viewed")),
      "extra_generated":fi.get("extra_frames_generated","未记录"),
      "extra_viewed":fix_viewed(fi.get("extra_frames_generated"),fi.get("extra_frames_viewed")),
-     "note":"行数/有效帧/拼图文件/抽取帧/实际查看分开;查看>生成判未知,不推算"}
+     "note":"逐文件盘点见 av2/frame_inventory.json。核验失败时查看数记为未知。"}
     vis=rep.get("visual") or {}
     return {"version":VERSION,"id":vid,"title":rep.get("name",vid),
      "measured":{"duration":rep.get("duration"),"dimensions":rep.get("dimensions"),"cuts":rep.get("cuts"),
@@ -160,7 +165,7 @@ def migrate(dbpath=DB,lib=LIB,only=None):
         d=os.path.join(lib,vid)
         if os.path.islink(d): continue
         if not os.path.isdir(d) or not os.path.exists(os.path.join(d,"report.json")): continue
-        u=unified(d,vid); sem,text=read_tags(d)
+        u=unified(d,vid); sem,text=read_tags(d,u["frames"]["verified"] is not False)
         # 待复核台词不得进入标签依据:剔除其文本
         for s in u["model_candidates"]["speech"]["pending_review"]: text=text.replace(s.get("text",""),"")
         kf=archive_keyframes(d,vid,c)

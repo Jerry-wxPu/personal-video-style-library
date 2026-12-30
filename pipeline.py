@@ -9,6 +9,7 @@ import sys
 BASE = Path(__file__).resolve().parent / "tools" / "muse-video-v1"
 sys.path.insert(0, str(BASE))
 import av2
+import frame_inventory
 import library_v22 as library
 import video
 
@@ -81,6 +82,9 @@ def describe(key, stats):
                   failed_modules=[k for k, v in stats.items() if isinstance(v, dict) and not v.get("ok")])
     if r["depth"] == "deep":
         result["visual_semantics"] = str(d / "av2/visual_semantics.json")
+        inventory = d / "av2/frame_inventory.json"
+        result["frame_inventory"] = str(inventory)
+        result["frame_problems"] = video.read(inventory)["verification"]["problems"]
     if (d / "keyframes/manifest.json").is_file():
         result["keyframes"] = str(d / "keyframes/manifest.json")
     emit(result)
@@ -92,6 +96,8 @@ def analyze(args):
 
     def process(source, folder, report):
         report.update(depth=args.depth, keep_frames=args.keep_frames)
+        if args.depth == "deep":
+            frame_inventory.make_evidence_sheet(folder, report)
         report["speech_engine"] = speech(args, folder, report)
         report["audio"]["transcribed"] = (folder / "av2/transcript.json").is_file()
         video.write(folder / "report.json", video.dump(report))
@@ -113,12 +119,9 @@ def finish(key):
     if not sem.get("filled"):
         raise ValueError("请实际看图并填写 visual_semantics.json，当前为部分完成。")
     files = sem.get("viewed_image_files") or sem.get("viewed_frames") or []
-    if not isinstance(files, list) or not files or not all(isinstance(f, str) and (d / "av2" / f).resolve().is_relative_to(d.resolve())
-                            and (d / "av2" / f).is_file() and Path(f).suffix.lower() == ".jpg" for f in files):
+    # The shared inventory checks file names and counts against generated evidence.
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
         raise ValueError("请按 av2/ 的相对路径列出实际查看过的 JPG 文件。")
-    if not sem.get("viewed_frames"):
-        sem["viewed_frames"] = files
-        video.write(d / "av2/visual_semantics.json", video.dump(sem))
     stats = render("", d, r, refresh=True)
     update_index(key)
     describe(key, stats)

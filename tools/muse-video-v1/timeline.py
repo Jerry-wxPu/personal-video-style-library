@@ -86,9 +86,24 @@ STYLE_FIELDS=["艺术表现形式","摄影与镜头语言","色彩搭配及HEX",
  "字体和字幕设计","画面运动与动效","声音设计","剪辑节奏","文案结构","情绪曲线",
  "视觉记忆点","标志性手法","可迁移规律"]
 
+def inventory_text(fi):
+    if (fi.get("verification") or {}).get("problems"):
+        return "查看声明未通过逐文件核验，查看数暂不采用。详见 frame_inventory.json。"
+    sheets="、".join(f"{s['file']} {s['frames']} 帧" for s in fi.get("sources",[])
+                    if s["kind"] in ("contact","opening"))
+    def count(key):
+        value=fi.get(key)
+        return value if value is not None else "未记录"
+    return (f"声明查看 {count('image_files_viewed')} 个图片文件"
+            f"（{', '.join(fi.get('viewed_files',[])) or '未列明'}）。"
+            f"联系表生成 {count('contact_sheet_frames_generated')} 帧，声明查看 {count('contact_frames_viewed')} 帧。"
+            f"开头拼图生成 {count('opening_sheet_frames_generated')} 帧，声明查看 {count('opening_frames_viewed')} 帧。"
+            f"独立补帧生成 {count('extra_frames_generated')} 张，声明查看 {count('extra_frames_viewed')} 张。"
+            + (f"分文件统计为 {sheets}。不同拼图可能包含相同画面。" if sheets else ""))
+
 def render_report(meta,tl,alignment,audio_class,beat,suppression,semantics=None,quality=None,frame_inventory=None):
     rows=tl["rows"]; dur=tl["duration"]; sem=semantics or {}
-    sem_ok=bool(sem.get("filled") and sem.get("viewed_frames"))
+    sem_ok=bool(sem.get("filled") and (sem.get("viewed_image_files") or sem.get("viewed_frames")))
     avg=dur/max(1,len(rows))
     first_line=alignment["lines"][0]["text"] if alignment and alignment["lines"] else "无已确认台词"
     trans=audio_class.get("transcription_status","未记录")
@@ -145,12 +160,9 @@ def render_report(meta,tl,alignment,audio_class,beat,suppression,semantics=None,
 {rel_lines}
 """
     fi=frame_inventory or {}
-    fi_text=(f"实际查看图片文件 {fi.get('image_files_viewed','未记录')} 个"
-             f"({', '.join(fi.get('viewed_files',[])) or '未列明'});"
-             f"联系表生成 {fi.get('contact_sheet_frames_generated','未记录')} 帧、实际查看 {fi.get('contact_frames_viewed','未记录')} 帧;"
-             f"开头拼图生成 {fi.get('opening_sheet_frames_generated','未记录')} 帧、实际查看 {fi.get('opening_frames_viewed','未记录')} 帧;"
-             f"独立补帧(av_frames)生成 {fi.get('extra_frames_generated','未记录')} 张、实际查看 {fi.get('extra_frames_viewed','未记录')} 张。"
-             "三者不可相加冒充:图片文件数≠帧数,生成数≠实际查看数。")
+    fi_text=inventory_text(fi)
+    if (fi.get("verification") or {}).get("problems"):
+        banner="\n> ⚠️ **部分完成**。画面证据盘点未通过，请核对文件和查看帧数。\n"
     q_text=""
     if quality:
         q_text="\n## 七、报告质量检查\n" + "\n".join(
@@ -203,11 +215,11 @@ def render_report(meta,tl,alignment,audio_class,beat,suppression,semantics=None,
 def render_style_card(meta,profile,semantics,audio_class,beat,alignment,frame_inventory=None):
     """个人风格卡片(单片): 本片特征卡,非创作者稳定规律;多片归纳走 compare_v2。"""
     sem=semantics or {}; style=sem.get("style") or {}
-    sem_ok=bool(sem.get("filled") and sem.get("viewed_frames"))
+    sem_ok=bool(sem.get("filled") and (sem.get("viewed_image_files") or sem.get("viewed_frames")))
     lines=[f"# 风格卡片：{meta.get('title','未命名')}",
       f"分析版本 V2.1.1 · 时长 {profile.get('duration')}s · 镜头 {profile.get('shots')} 个 · 平均镜头 {profile.get('avg_shot_seconds')}s（A实测）",
       "> 单条视频特征卡：仅提取本片特征，不归纳创作者稳定规律；稳定规律须多片积累后 compare 归纳。",
-      "" if sem_ok else "> ⚠️ 部分完成：视觉语义未填，本卡仅含程序测量(A/B)。",
+      "" if sem_ok else "> ⚠️ 部分完成，视觉语义缺失或查看声明未通过核验。",
       "## 本片特征（C看图解读，缺失标证据不足）"]
     for f in STYLE_FIELDS:
         label=f.replace("标志性手法","本片标志性手法(单片观察)").replace("可迁移规律","可迁移手法(本片提取,待多片验证)")
@@ -224,6 +236,6 @@ def render_style_card(meta,profile,semantics,audio_class,beat,alignment,frame_in
         lines.append(f"- 「{l['text']}」ASR分段 {fs(t.get('asr_segment'))} / VAD人声 {fs(vad)} / 字幕 {fs(t.get('subtitle'))}")
     fi=frame_inventory or {}
     lines += ["", "## 证据盘点",
-      f"- 实际查看图片文件 {fi.get('image_files_viewed','未记录')} 个；联系表帧 生成{fi.get('contact_sheet_frames_generated','未记录')}/查看{fi.get('contact_frames_viewed','未记录')}；独立补帧 生成{fi.get('extra_frames_generated','未记录')}/查看{fi.get('extra_frames_viewed','未记录')}",
+      "- "+inventory_text(fi),
       "- 证据等级：A实测（时长/切点/覆盖计算）/ B模型判断（ASR/VAD/音乐候选/节拍）/ C创作解读（看图语义与风格）"]
     return "\n".join(lines)+"\n"

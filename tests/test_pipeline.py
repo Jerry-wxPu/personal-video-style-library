@@ -13,7 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools/muse-video-v1"))
 import av_alignment
+import frame_inventory
 import make_sample
+import report_quality
 import speech
 import video
 
@@ -104,6 +106,16 @@ class PortableLibrary(unittest.TestCase):
         av = path / "av2"
         self.assertTrue((av / "contact_sheet.jpg").is_file())
         self.assertTrue((av / "opening_sheet.jpg").is_file())
+        self.assertTrue((path / "evidence/contact_sheet_evidence.jpg").is_file())
+        self.assertEqual(item["frame_problems"], [])
+        inventory = read_json(av / "frame_inventory.json")
+        sources = {s["file"]: s["frames"] for s in inventory["sources"]}
+        self.assertEqual(sources["opening_sheet.jpg"], 6)
+        self.assertEqual(sources["opening.jpg"], 30)
+        self.assertEqual(sources["contact_sheet.jpg"], 12)
+        self.assertEqual(sources["contact_sheet_evidence.jpg"], len(read_json(path / "report.json")["sample_seconds"]))
+        self.assertEqual(inventory["opening_sheet_frames_generated"], 36)
+        self.assertEqual(inventory["contact_sheet_frames_generated"], 12 + sources["contact_sheet_evidence.jpg"])
         self.assertTrue((av / "timeline.html").is_file())
         beats = read_json(av / "beat_analysis.json")
         self.assertTrue(beats["reliable"])
@@ -121,10 +133,33 @@ class PortableLibrary(unittest.TestCase):
                          for i, color in enumerate(["蓝色", "黄色", "红色"])],
                "internal_events": [{"start": i*2, "end": i*2+2, "event": color}
                                    for i, color in enumerate(["蓝色", "黄色", "红色"])]}
+        # A 6-cell image must not borrow credit from a 30-cell image of the same segment.
+        sem.pop("viewed_frames")
+        invalid = dict(sem, viewed_image_files=["contact_sheet.jpg", "opening_sheet.jpg"], viewed_opening_frames=30)
+        (av / "visual_semantics.json").write_text(json.dumps(invalid), encoding="utf-8")
+        rejected = self.cli("finish", key)
+        self.assertEqual(rejected["status"], "部分完成")
+        self.assertIn("超过", rejected["frame_problems"][0])
+        self.assertIn("部分完成", (av / "style_card.md").read_text(encoding="utf-8"))
+        self.assertEqual(read_json(path / "unified_v22.json")["frames"]["opening_viewed"], "未知")
+        self.assertFalse(self.cli("library", "search", "三色练习"))
+        sem.update(viewed_image_files=["contact_sheet.jpg", "../evidence/opening.jpg"], viewed_opening_frames=30)
         (av / "visual_semantics.json").write_text(json.dumps(sem), encoding="utf-8")
         done = self.cli("finish", key)
         checks = read_json(av / "report_quality.json")["items"]
         self.assertEqual(done["status"], "完整", [i for i in checks if not i["ok"]])
+        self.assertEqual(done["frame_problems"], [])
+        self.assertEqual(read_json(path / "unified_v22.json")["frames"]["opening_viewed"], 30)
+        # Regenerate the index from a modified declaration without trusting a stale "ok".
+        (av / "visual_semantics.json").write_text(json.dumps(invalid), encoding="utf-8")
+        self.cli("library", "migrate")
+        self.assertFalse(read_json(path / "unified_v22.json")["frames"]["verified"])
+        (av / "visual_semantics.json").write_text(json.dumps(sem), encoding="utf-8")
+        self.cli("library", "migrate")
+        for name in ["av_analysis.md", "style_card.md"]:
+            text=(av / name).read_text(encoding="utf-8")
+            self.assertIn("opening.jpg 30 帧", text)
+            self.assertIn("opening_sheet.jpg 6 帧", text)
         self.assertEqual(len(read_json(av / "timeline.json")["rows"]), 3)
         self.assertIsNone(self.cli("library", "search", "三色练习")[0]["rating"])
         self.cli("library", "rate", key, "overall=4", "favorite=1")
@@ -132,6 +167,11 @@ class PortableLibrary(unittest.TestCase):
         self.cli("clean", key)
         self.assertFalse((path / "evidence").exists())
         self.assertFalse((av / "contact_sheet.jpg").exists())
+        self.assertTrue(report_quality.check(str(av))["passed"])
+        self.assertEqual(self.cli("finish", key)["status"], "完整")
+        archived=read_json(av / "frame_inventory.json")
+        self.assertTrue(archived["verification"]["ok"])
+        self.assertFalse(any(s["exists"] for s in archived["sources"] if s["kind"]=="opening"))
         before = Path(item["keyframes"]).read_bytes()
         frames = json.loads(before)["frames"]
         self.assertGreaterEqual(len(frames), 7)
@@ -143,6 +183,60 @@ class PortableLibrary(unittest.TestCase):
         self.assertIn("色块", match["tags"])
         self.assertTrue(self.clip.is_file())
         self.assertEqual(self.cli("library", "summarize", key)["rated"], 1)
+
+    def test_invalid_viewing_claims(self):
+        av = self.root / "negative" / "av2"
+        (av / "av_frames").mkdir(parents=True)
+        for name in ("contact_sheet.jpg", "opening_sheet.jpg", "av_frames/a.jpg", "av_frames/b.jpg"):
+            (av / name).write_bytes(b"fixture")
+        for files, counts in [
+            (["missing.jpg"], {}),
+            (["contact_sheet.jpg"], {"viewed_opening_frames": 1}),
+            (["contact_sheet.jpg"], {"viewed_contact_frames": 13}),
+            (["contact_sheet.jpg"], {"viewed_extra_frames": 1}),
+            (["av_frames/a.jpg"], {"viewed_extra_frames": 2}),
+            (["av_frames/a.jpg", "av_frames/a.jpg"], {"viewed_extra_frames": 2}),
+            (["contact_sheet.jpg"], {"viewed_contact_frames": -1}),
+            (["opening_sheet.jpg"], {"viewed_opening_frames": 1.5}),
+            ([], {}),
+        ]:
+            with self.subTest(files=files, counts=counts):
+                sem = dict(filled=True, viewed_image_files=files, **counts)
+                fi = frame_inventory.build(av, 6, sem=sem)
+                self.assertFalse(fi["verification"]["ok"])
+        good = dict(filled=True, viewed_frames=["contact_sheet.jpg(12帧)", "av_frames/a.jpg"],
+                    viewed_contact_frames=12, viewed_extra_frames=1)
+        fi = frame_inventory.build(av, 6, sem=good)
+        self.assertTrue(fi["verification"]["ok"])
+        fi["extra_frames_generated"] = 200
+        self.assertFalse(frame_inventory.verify(av, fi, good, 6)["ok"])
+
+    def test_legacy_archived_evidence(self):
+        av = self.root / "legacy" / "av2"
+        av.mkdir(parents=True)
+        report = {"sample_seconds": {"frame_01.jpg": 0, "frame_02.jpg": 0.5}, "visual": {"opening_frames": 10}}
+        (av.parent / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        sem = dict(filled=True, viewed_image_files=["opening.jpg", "contact_sheet_evidence.jpg"],
+                   viewed_opening_frames=10, viewed_contact_frames=2)
+        fi = frame_inventory.build(av, 1, sem=sem)
+        self.assertTrue(fi["verification"]["ok"])
+        self.assertEqual(fi["opening_sheet_frames_generated"], 10)
+        self.assertEqual(fi["contact_sheet_frames_generated"], 2)
+        sem["viewed_opening_frames"]=11
+        self.assertFalse(frame_inventory.build(av, 1, sem=sem)["verification"]["ok"])
+
+    def test_short_opening_excludes_padding(self):
+        short = self.root / "one_second.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", self.clip, "-t", "1", "-an",
+                        "-c:v", "mpeg4", short], check=True)
+        item = self.cli("analyze", short, "--depth", "deep", "--engine", "off")
+        fi = read_json(Path(item["frame_inventory"]))
+        sources = {s["file"]: s["frames"] for s in fi["sources"]}
+        self.assertEqual(sources["contact_sheet.jpg"], 2)
+        self.assertEqual(sources["opening_sheet.jpg"], 2)
+        self.assertEqual(sources["opening.jpg"], 10)
+        self.assertEqual(fi["opening_sheet_frames_generated"], 12)
+        self.cli("clean", item["id"])
 
     def test_without_audio_temporary(self):
         silent = self.root / "silent.mp4"

@@ -74,6 +74,8 @@ timeline.csv
 timeline.json
 av2/
 visual_semantics.json
+frame_inventory.json
+frame_sources.json
 unified_v22.json
 style_library.html
 av_analysis.md
