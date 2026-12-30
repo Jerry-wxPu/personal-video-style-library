@@ -1,0 +1,5 @@
+id: "custom.groq"
+title: "Groq"
+description: "Use Groq through its registered API."
+include_in_prompt: true
+require_auth: true
